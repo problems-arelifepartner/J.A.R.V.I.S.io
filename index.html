@@ -18,10 +18,27 @@
 
 <section id="settings" hidden>
   <label>Your name <input id="name" placeholder="What should I call you?"></label>
+  <label>Intelligence
+    <select id="brain">
+      <option value="auto">Auto (deep thinking when needed)</option>
+      <option value="fast">Fast</option>
+      <option value="pro">Pro (smartest, slower)</option>
+    </select>
+  </label>
+  <label class="chk"><input type="checkbox" id="webOn"> Web search (live internet)</label>
   <label>Wake-up greeting <input id="wakeTime" type="time"></label>
   <label>Bedtime greeting <input id="bedTime" type="time"></label>
-  <label>Voice <select id="voiceSel"></select></label>
+  <label>Address me as <input id="title" placeholder="sir, ma'am, or a name"></label>
+  <label>Voice (default: British male, J.A.R.V.I.S style)
+    <select id="voiceSel"></select>
+  </label>
   <label>Speed <input id="rate" type="range" min="0.8" max="1.3" step="0.02"></label>
+  <label>Pitch (lower is deeper) <input id="pitch" type="range" min="0.7" max="1.2" step="0.02"></label>
+  <label class="chk" id="studioRow" hidden><input type="checkbox" id="studioOn"> Studio voice (neural, configured on your server)</label>
+  <button type="button" id="voiceTest" class="link">Preview voice</button>
+  <label class="wide">Custom pronunciations, one per line (word=how it sounds)
+    <textarea id="pron" rows="3" placeholder="Kanayannur=kuh-nai-yah-noor"></textarea>
+  </label>
   <label class="chk"><input type="checkbox" id="voiceOut"> Speak replies</label>
   <label class="chk"><input type="checkbox" id="interrupt"> Let me interrupt (use headphones)</label>
   <label class="chk"><input type="checkbox" id="wakeWord"> Only respond when I say “Jarvis”</label>
