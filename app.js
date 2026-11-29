@@ -11,14 +11,14 @@ const enc = encodeURIComponent;
 const lsGet = (k, d) => { try { return JSON.parse(localStorage.getItem(k)) ?? d; } catch (e) { return d; } };
 const lsSet = (k, v) => { try { localStorage.setItem(k, JSON.stringify(v)); } catch (e) {} };
 
-const DEF = { name: '', wake: '07:00', bed: '23:00', voice: '', rate: 0.97, pitch: 0.92, title: '', studio: true, pron: '', web: true, brain: 'auto', interrupt: true, wakeWord: false, voiceOut: true, dev: false, auto: false };
+const DEF = { name: '', wake: '07:00', bed: '23:00', voice: '', rate: 0.97, pitch: 0.92, title: '', studio: true, pron: '', web: true, brain: 'auto', interrupt: true, standby: true, sleepAfter: 60, wakePhrases: "Jarvis\nHey Jarvis\nHay Jarvis\nWake up daddy's home\nWake up daddy is home\nWake up Jarvis\nAre you there Jarvis", voiceOut: true, dev: false, auto: false };
 const S = { ...DEF, ...lsGet('jv_settings', {}) };
 const ST = { lastSeen: 0, wins: [], firedWake: '', firedBed: '', ...lsGet('jv_state', {}) };
 const saveS = () => lsSet('jv_settings', S);
 const saveST = () => lsSet('jv_state', ST);
 
 /* ---------- runtime state ---------- */
-let history = [], busy = false, speaking = false, convo = false, audioUnlocked = false;
+let history = [], busy = false, speaking = false, convo = false, awake = false, audioUnlocked = false;
 let thinkLabel = 'Thinking…', rec = null, turnId = 0, ctl = null, lastActive = 0, endAfterSpeech = false;
 const SESSION_START = Date.now();
 
@@ -31,15 +31,17 @@ function setState(s, label) { orb.className = 'orb ' + (s || ''); statusEl.textC
 function idleState() {
   if (busy) return setState('thinking', thinkLabel);
   if (speaking) return setState('speaking', 'Speaking');
+  if (convo && !awake) return setState('standby', 'Standing by. Say "Hey Jarvis"');
   if (convo) return setState('listening', 'Listening…');
-  setState('', 'Tap the orb to talk');
+  setState('', S.standby ? 'Tap once to arm wake words' : 'Tap the orb to talk');
 }
 
 /* ---------- settings panel ---------- */
-const MAP = { name: 'name', wakeTime: 'wake', bedTime: 'bed', rate: 'rate', pitch: 'pitch', title: 'title', studioOn: 'studio', pron: 'pron', webOn: 'web', brain: 'brain', interrupt: 'interrupt', wakeWord: 'wakeWord', voiceOut: 'voiceOut', devOn: 'dev', auto: 'auto' };
+const MAP = { name: 'name', wakeTime: 'wake', bedTime: 'bed', rate: 'rate', pitch: 'pitch', title: 'title', studioOn: 'studio', pron: 'pron', webOn: 'web', brain: 'brain', interrupt: 'interrupt', standby: 'standby', sleepAfter: 'sleepAfter', wakePhrases: 'wakePhrases', voiceOut: 'voiceOut', devOn: 'dev', auto: 'auto' };
 for (const [id, key] of Object.entries(MAP)) {
   const el = $(id); if (el.type === 'checkbox') el.checked = !!S[key]; else el.value = S[key];
-  el.addEventListener('change', () => { S[key] = el.type === 'checkbox' ? el.checked : (el.type === 'range' ? parseFloat(el.value) : el.value.trim()); saveS();
+  el.addEventListener('change', () => { S[key] = el.type === 'checkbox' ? el.checked : (el.type === 'range' ? parseFloat(el.value) : el.type === 'number' ? Math.max(0, parseInt(el.value, 10) || 0) : el.value.trim()); saveS();
+    if (id === 'standby') { if (el.checked) { if (!convo) { audioUnlocked = true; unlockAudio(); startStandby(); } } else if (convo && !awake) stopConvo(); idleState(); }
     if (id === 'devOn') add('sys', el.checked ? 'Device control on. Actions still need your tap unless Auto-run is on.' : 'Device control off.'); });
 }
 $('gear').addEventListener('click', () => { const s = $('settings'); s.hidden = !s.hidden; $('gear').setAttribute('aria-expanded', String(!s.hidden)); });
@@ -151,7 +153,7 @@ function pump() {
   if (ttsActive) return;
   const it = ttsQueue.shift();
   if (!it) {
-    speaking = false; clearTimeout(echoTimer); echoTimer = setTimeout(() => spokenWords.clear(), 2000);
+    speaking = false; lastActive = Date.now(); clearTimeout(echoTimer); echoTimer = setTimeout(() => spokenWords.clear(), 2000);
     idleState(); const cbs = idleCbs; idleCbs = []; cbs.forEach(f => f()); return;
   }
   const gen = ttsGen; ttsActive = true; speaking = true; setState('speaking', 'Speaking');
@@ -409,7 +411,7 @@ async function ask(text) {
   }
   if (my === turnId) {
     busy = false; lastActive = Date.now(); idleState();
-    if (endAfterSpeech) { endAfterSpeech = false; whenSpeechIdle(stopConvo); }
+    if (endAfterSpeech) { endAfterSpeech = false; whenSpeechIdle(() => S.standby ? goStandby(true) : stopConvo()); }
   }
 }
 
@@ -421,20 +423,62 @@ const norm = t => t.toLowerCase().replace(/[^\p{L}\p{N}\s]/gu, '').split(/\s+/).
 const isEcho = t => { const w = norm(t); if (!w.length) return true; return w.filter(x => spokenWords.has(x)).length / w.length >= 0.8; };
 const STOP_RE = /^(stop|quiet|enough|cancel|shush|hold on|wait)\b/i;
 
+/* ---------- wake phrases ---------- */
+function lev(a, b) {
+  const m = a.length, n = b.length; if (!m) return n; if (!n) return m;
+  let prev = Array.from({ length: n + 1 }, (_, j) => j);
+  for (let i = 1; i <= m; i++) { const cur = [i]; for (let j = 1; j <= n; j++) cur[j] = Math.min(prev[j] + 1, cur[j - 1] + 1, prev[j - 1] + (a[i - 1] === b[j - 1] ? 0 : 1)); prev = cur; }
+  return prev[n];
+}
+const sim = (a, b) => 1 - lev(a, b) / Math.max(a.length, b.length);
+/* Normalise speech so "Hay Jarvis", "hey, JARVIS!" and "wake up daddy's home" all compare equal. */
+function canon(t) {
+  return t.toLowerCase().replace(/[’`]/g, "'")
+    .replace(/\bj[\s.]*a[\s.]*r[\s.]*v[\s.]*i[\s.]*s\b/g, 'jarvis')
+    .replace(/\b(jarvas|jarvus|jarves|jarbis|garvis|jarvice|jervis|jarvish|charvis|jar vis)\b/g, 'jarvis')
+    .replace(/^service\b/, 'jarvis')
+    .replace(/\bdaddy'?s\b/g, 'daddy is').replace(/\b(hay|hei|haye)\b/g, 'hey')
+    .replace(/[^\p{L}\p{N}\s']/gu, ' ').replace(/\s+/g, ' ').trim();
+}
+const wakeList = () => (S.wakePhrases || '').split(/[\n,;]+/).map(canon).filter(Boolean);
+function matchWake(raw) {
+  const h = canon(raw).split(' ').filter(Boolean); if (!h.length) return null;
+  let best = null;
+  for (const ph of wakeList()) {
+    const n = ph.split(' ').length, fuzzy = n >= 2 && ph.length >= 10;
+    for (let i = 0; i + n <= h.length; i++) {
+      const w = h.slice(i, i + n).join(' ');
+      if (w === ph || (fuzzy && sim(w, ph) >= 0.84)) {
+        if (!best || n > best.n || (n === best.n && i < best.i)) best = { phrase: ph, n, i, rest: h.slice(i + n).join(' ') };
+        break;
+      }
+    }
+  }
+  return best;
+}
+function wakeReply(ph) {
+  const n = nm(), p = partOfDay(new Date().getHours());
+  if (/daddy|home/.test(ph)) return pick([`Welcome home, ${n}. All systems are online.`, `Welcome home, ${n}. I trust the day was productive.`, `Ah, welcome home, ${n}. Shall I get things started?`]);
+  if (/\bthere\b/.test(ph)) return pick([`Always, ${n}. At your service.`, `I'm here, ${n}. What do you need?`]);
+  if (/\bwake\b/.test(ph)) return partGreeting(p);
+  return pick([`Yes, ${n}?`, `At your service, ${n}.`, `I'm here, ${n}. What do you need?`]);
+}
+function wake(m) {
+  awake = true; lastActive = Date.now(); add('sys', 'Wake phrase heard: "' + m.phrase + '"'); idleState();
+  if (m.rest.split(' ').filter(Boolean).length >= 2) ask(m.rest); else say(wakeReply(m.phrase));
+}
+
 function heard(t, final) {
   t = t.trim(); if (!t) return;
+  if (!awake) { if (final) { const m = matchWake(t); if (m) wake(m); } return; } // standby: only listen for wake phrases
   if (speaking) {
     if (isEcho(t)) return;
     if (STOP_RE.test(t)) { cancelSpeech(); abortTurn(); idleState(); return; }
     if (S.interrupt && norm(t).length >= 2) { cancelSpeech(); abortTurn(); } else return;
   }
+  lastActive = Date.now();
   if (!final) { txt.value = t; return; }
   txt.value = '';
-  if (S.wakeWord && Date.now() - lastActive > 25000) {
-    const m = t.match(/\b(?:jarvis|service|jar vis)\b[,\s]*(.*)/i);
-    if (!m) return; t = m[1].trim();
-    if (!t) { say('At your service, ' + nm() + '.'); return; }
-  }
   if (STOP_RE.test(t) && norm(t).length <= 2) return;
   ask(t);
 }
@@ -446,20 +490,37 @@ function startRec() {
     for (let i = e.resultIndex; i < e.results.length; i++) heard(e.results[i][0].transcript, e.results[i].isFinal);
   };
   rec.onerror = e => {
-    if (e.error === 'not-allowed' || e.error === 'service-not-allowed') { convo = false; add('sys', 'Microphone permission was denied. Allow it in your browser settings and tap the orb again.'); idleState(); }
+    if (e.error === 'not-allowed' || e.error === 'service-not-allowed') { convo = false; awake = false; add('sys', 'Microphone permission was denied. Allow it in your browser settings and tap the orb again.'); idleState(); }
   };
   rec.onend = () => { if (convo) setTimeout(() => { try { rec.start(); } catch (e) {} }, 250); };
   try { rec.start(); return true; } catch (e) { return false; }
 }
-function startConvo() {
+function startConvo() { // orb tap: wake me manually
   audioUnlocked = true; unlockAudio(); if (!studio.probed) probeStudio();
-  convo = true; if (!startRec()) { convo = false; return; }
-  idleState(); greet('start');
+  if (!convo) { convo = true; if (!startRec()) { convo = false; return; } }
+  awake = true; lastActive = Date.now(); idleState(); greet('start');
+}
+function startStandby() { // listen quietly for wake phrases
+  if (!convo) { convo = true; if (!startRec()) { convo = false; return false; } }
+  awake = false; idleState(); return true;
+}
+function goStandby(quiet) {
+  awake = false; cancelSpeech(); abortTurn(); txt.value = ''; idleState();
+  if (!quiet) add('sys', 'Standing by. Say a wake phrase to call me.');
 }
 function stopConvo() {
-  convo = false; try { rec && rec.stop(); } catch (e) {} cancelSpeech(); abortTurn(); idleState();
+  convo = false; awake = false; try { rec && rec.stop(); } catch (e) {} cancelSpeech(); abortTurn(); idleState();
 }
-orb.addEventListener('click', () => convo ? stopConvo() : startConvo());
+orb.addEventListener('click', () => { if (!convo || !awake) startConvo(); else if (S.standby) goStandby(); else stopConvo(); });
+/* drift back to standby after a quiet spell */
+setInterval(() => {
+  if (awake && S.standby && S.sleepAfter > 0 && !busy && !speaking && Date.now() - lastActive > S.sleepAfter * 1000) goStandby();
+}, 2000);
+/* arm wake-word listening with the first tap (browsers require a tap before they allow the mic and speech) */
+if (S.standby) {
+  document.addEventListener('pointerdown', () => { if (S.standby && !convo) { audioUnlocked = true; unlockAudio(); startStandby(); } }, { once: true, capture: true });
+  if (SR) { setTimeout(() => { if (!convo) { try { startStandby(); } catch (e) {} } }, 400); } // works without a tap if mic access was already granted
+}
 $('send').addEventListener('click', () => ask(txt.value));
 txt.addEventListener('keydown', e => { if (e.key === 'Enter') ask(txt.value); });
 

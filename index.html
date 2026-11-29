@@ -41,7 +41,11 @@
   </label>
   <label class="chk"><input type="checkbox" id="voiceOut"> Speak replies</label>
   <label class="chk"><input type="checkbox" id="interrupt"> Let me interrupt (use headphones)</label>
-  <label class="chk"><input type="checkbox" id="wakeWord"> Only respond when I say “Jarvis”</label>
+  <label class="chk"><input type="checkbox" id="standby"> Always listen for wake phrases (hands-free)</label>
+  <label>Back to standby after silence (seconds, 0 = never) <input id="sleepAfter" type="number" min="0" max="600" step="5"></label>
+  <label class="wide">Wake phrases, one per line (add your own)
+    <textarea id="wakePhrases" rows="6" placeholder="Hey Jarvis&#10;Wake up daddy's home"></textarea>
+  </label>
   <label class="chk"><input type="checkbox" id="devOn"> Device control (apps, calls, maps…)</label>
   <label class="chk"><input type="checkbox" id="auto"> Auto-run actions (skip the Open tap)</label>
   <p class="hint">Greetings at your wake and bedtime play only while this page is open.</p>
